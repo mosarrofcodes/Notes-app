@@ -1,8 +1,20 @@
-import 'package:sqflite/sqflite.dart';
+import 'package:notes_app/models/note.dart';
 import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
 
-class NotesDatabase {
+abstract class NotesRepository {
+  Future<List<Note>> getNotes();
+  Future<Note> addNote(Note note);
+  Future<int> updateNote(Note note);
+  Future<int> deleteNote(int id);
+}
+
+class NotesDatabase implements NotesRepository {
   static final NotesDatabase instance = NotesDatabase._init();
+
+  static const _databaseName = 'notes.db';
+  static const _databaseVersion = 3;
+  static const _tableNotes = 'notes';
 
   static Database? _database;
 
@@ -10,7 +22,7 @@ class NotesDatabase {
 
   Future<Database> get database async {
     if (_database != null) return _database!;
-    _database = await _initDB('notes.db');
+    _database = await _initDB(_databaseName);
     return _database!;
   }
 
@@ -18,61 +30,85 @@ class NotesDatabase {
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, filePath);
 
-    return await openDatabase(path, version: 1, onCreate: _createDB);
+    return openDatabase(
+      path,
+      version: _databaseVersion,
+      onCreate: _createDB,
+      onUpgrade: _upgradeDB,
+    );
   }
 
-  Future _createDB(Database db, int version) async {
+  Future<void> _createDB(Database db, int version) async {
     await db.execute('''
-      CREATE TABLE notes(
+      CREATE TABLE $_tableNotes(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
         description TEXT NOT NULL,
         date TEXT NOT NULL,
-        color INTEGER NOT NULL
+        updated_at TEXT NOT NULL,
+        color INTEGER NOT NULL,
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        category TEXT NOT NULL DEFAULT ''
       )
     ''');
   }
 
-  Future<int> addNote(
-    String title,
-    String description,
-    String date,
-    int color,
-  ) async {
-    final db = await instance.database;
-    final Map<String, dynamic> note = {
-      'title': title,
-      'description': description,
-      'date': date,
-      'color': color,
-    };
-    return await db.insert('notes', note);
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute('ALTER TABLE $_tableNotes ADD COLUMN updated_at TEXT');
+      await db.execute(
+        'UPDATE $_tableNotes SET updated_at = date WHERE updated_at IS NULL',
+      );
+    }
+    if (oldVersion < 3) {
+      await db.execute(
+        'ALTER TABLE $_tableNotes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        "ALTER TABLE $_tableNotes ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+      );
+    }
   }
 
-  Future<List<Map<String, dynamic>>> getNotes() async {
+  @override
+  Future<Note> addNote(Note note) async {
     final db = await instance.database;
-    return await db.query('notes', orderBy: 'id DESC'); // নতুন নোট আগে দেখাবে
+    final id = await db.insert(_tableNotes, note.toMap());
+    return note.copyWith(id: id);
   }
 
-  Future<int> updateNote(
-    int id,
-    String title,
-    String description,
-    String date,
-    int color,
-  ) async {
+  @override
+  Future<List<Note>> getNotes() async {
     final db = await instance.database;
-    final Map<String, dynamic> note = {
-      'title': title,
-      'description': description,
-      'date': date,
-      'color': color,
-    };
-    return await db.update('notes', note, where: 'id = ?', whereArgs: [id]);
+    final rows = await db.query(
+      _tableNotes,
+      orderBy: 'is_pinned DESC, COALESCE(updated_at, date) DESC, id DESC',
+    );
+    return rows.map(Note.fromMap).toList();
   }
 
-  Future<int> delete(int id) async {
+  @override
+  Future<int> updateNote(Note note) async {
     final db = await instance.database;
-    return await db.delete('notes', where: 'id = ?', whereArgs: [id]);
+    return db.update(
+      _tableNotes,
+      note.toMap(),
+      where: 'id = ?',
+      whereArgs: [note.id],
+    );
+  }
+
+  @override
+  Future<int> deleteNote(int id) async {
+    final db = await instance.database;
+    return db.delete(_tableNotes, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> close() async {
+    final db = _database;
+    if (db != null) {
+      await db.close();
+      _database = null;
+    }
   }
 }
