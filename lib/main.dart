@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:notes_app/database/notes_database.dart';
 import 'package:notes_app/screens/notes_screen.dart';
